@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Desafio DIO - Primeira Stack com AWS CloudFormation.
+  Cria um bucket S3 seguro (versionado, criptografado e privado),
+  uma tabela DynamoDB sob demanda e um topico SNS para notificacoes.
+
+Parameters:
+  NomeProjeto:
+    Type: String
+    Default: dio-primeira-stack
+    Description: Prefixo usado no nome dos recursos (apenas minusculas, numeros e hifens).
+    AllowedPattern: "^[a-z0-9-]+$"
+    ConstraintDescription: Use apenas letras minusculas, numeros e hifens.
+
+  Ambiente:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - hml
+      - prod
+    Description: Ambiente em que a stack sera criada.
+
+  EmailNotificacao:
+    Type: String
+    Default: ""
+    Description: (Opcional) E-mail que recebera as notificacoes do topico SNS.
+
+Conditions:
+  TemEmail: !Not [!Equals [!Ref EmailNotificacao, ""]]
+  EhProducao: !Equals [!Ref Ambiente, prod]
+
+Resources:
+  # ---------------------------------------------------------------
+  # Bucket S3 para armazenar arquivos do projeto
+  # ---------------------------------------------------------------
+  BucketArquivos:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${NomeProjeto}-${Ambiente}-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: MoverParaGlacierEExpirarVersoesAntigas
+            Status: Enabled
+            Transitions:
+              - StorageClass: GLACIER
+                TransitionInDays: 90
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - Key: Projeto
+          Value: !Ref NomeProjeto
+        - Key: Ambiente
+          Value: !Ref Ambiente
+
+  # ---------------------------------------------------------------
+  # Tabela DynamoDB (cobranca sob demanda)
+  # ---------------------------------------------------------------
+  TabelaRegistros:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${NomeProjeto}-${Ambiente}-registros"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [EhProducao, true, false]
+      Tags:
+        - Key: Projeto
+          Value: !Ref NomeProjeto
+        - Key: Ambiente
+          Value: !Ref Ambiente
+
+  # ---------------------------------------------------------------
+  # Topico SNS para notificacoes
+  # ---------------------------------------------------------------
+  TopicoNotificacoes:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${NomeProjeto}-${Ambiente}-notificacoes"
+      DisplayName: Notificacoes DIO
+
+  AssinaturaEmail:
+    Type: AWS::SNS::Subscription
+    Condition: TemEmail
+    Properties:
+      TopicArn: !Ref TopicoNotificacoes
+      Protocol: email
+      Endpoint: !Ref EmailNotificacao
+
+Outputs:
+  NomeDoBucket:
+    Description: Nome do bucket S3 criado
+    Value: !Ref BucketArquivos
+    Export:
+      Name: !Sub "${AWS::StackName}-Bucket"
+
+  ArnDoBucket:
+    Description: ARN do bucket S3
+    Value: !GetAtt BucketArquivos.Arn
+
+  NomeDaTabela:
+    Description: Nome da tabela DynamoDB
+    Value: !Ref TabelaRegistros
+    Export:
+      Name: !Sub "${AWS::StackName}-Tabela"
+
+  ArnDoTopico:
+    Description: ARN do topico SNS
+    Value: !Ref TopicoNotificacoes
